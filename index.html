@@ -1,0 +1,957 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>AI 사고기록장</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:'Pretendard','Noto Sans KR','Apple SD Gothic Neo',sans-serif;background:#fdf6ff;min-height:100vh}
+  #root{min-height:100vh}
+
+  /* ── Firebase 설정 안내 배너 ── */
+  #fb-setup-banner{
+    position:fixed;top:0;left:0;right:0;z-index:9999;
+    background:#1e3a5f;color:white;padding:10px 20px;
+    display:flex;align-items:center;justify-content:space-between;
+    font-size:13px;gap:12px;
+  }
+  #fb-setup-banner a{color:#93c5fd;text-decoration:underline}
+  #fb-setup-banner button{background:rgba(255,255,255,0.2);border:1px solid rgba(255,255,255,0.4);color:white;padding:4px 12px;border-radius:6px;cursor:pointer;font-size:12px;white-space:nowrap}
+
+  /* ── 로딩 스피너 ── */
+  #loading{position:fixed;inset:0;background:#fdf6ff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;z-index:8000}
+  .spinner{width:44px;height:44px;border:4px solid #ede9fe;border-top-color:#7c3aed;border-radius:50%;animation:spin 0.8s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+
+<!-- 로딩 화면 -->
+<div id="loading">
+  <div class="spinner"></div>
+  <p style="color:#7c3aed;font-size:15px;font-weight:600">AI 사고기록장 불러오는 중...</p>
+</div>
+
+<!-- Firebase 설정 안내 배너 (설정 전에만 표시) -->
+<div id="fb-setup-banner" style="display:none">
+  ⚙️ Firebase 설정 필요: 아래 스크립트의 <strong>firebaseConfig</strong> 값을 실제 Firebase 프로젝트 값으로 교체하세요.
+  <a href="https://console.firebase.google.com" target="_blank">Firebase 콘솔 열기</a>
+  <button onclick="document.getElementById('fb-setup-banner').style.display='none'">닫기</button>
+</div>
+
+<div id="root"></div>
+
+<!-- ══════════════════════════════════════════════════════════
+     ★ Firebase 설정 — 여기만 수정하세요!
+     1. https://console.firebase.google.com 접속
+     2. 프로젝트 생성 → Realtime Database 생성 (테스트 모드)
+     3. 프로젝트 설정 → 웹 앱 추가 → 아래 값들을 복사해서 붙여넣기
+     ══════════════════════════════════════════════════════════ -->
+<script type="module">
+// ── Firebase SDK ──────────────────────────────────────────────
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getDatabase, ref, push, set, get, onValue, remove, child }
+  from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+// ★★★ 여기를 본인의 Firebase 프로젝트 설정으로 교체하세요 ★★★
+const firebaseConfig = {
+  apiKey: "AIzaSyB4UcBzXfmJ5EyCy9D2ARqsCRgSfVMg7zc",
+  authDomain: "ai-think-67c5c.firebaseapp.com",
+  databaseURL: "https://ai-think-67c5c-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "ai-think-67c5c",
+  storageBucket: "ai-think-67c5c.firebasestorage.app",
+  messagingSenderId: "877512019896",
+  appId: "1:877512019896:web:6387020be5a31b3328494d",
+  measurementId: "G-1RZPEB5BEP"
+};// ★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★★
+
+const IS_DEMO = firebaseConfig.apiKey === "YOUR_API_KEY";
+
+let app, db;
+if (!IS_DEMO) {
+  app = initializeApp(firebaseConfig);
+  db  = getDatabase(app);
+} else {
+  document.getElementById("fb-setup-banner").style.display = "flex";
+}
+
+// ── Firebase DB 헬퍼 (데모 모드면 localStorage 폴백) ──────────
+window._DB = {
+  async saveLogs(entry) {
+    if (IS_DEMO) {
+      const raw = localStorage.getItem("ai_thinking_logs");
+      const arr = raw ? JSON.parse(raw) : [];
+      arr.push(entry);
+      localStorage.setItem("ai_thinking_logs", JSON.stringify(arr));
+      return;
+    }
+    await push(ref(db, "logs"), entry);
+  },
+  async loadLogs() {
+    if (IS_DEMO) {
+      const raw = localStorage.getItem("ai_thinking_logs");
+      return raw ? JSON.parse(raw) : [];
+    }
+    const snap = await get(ref(db, "logs"));
+    if (!snap.exists()) return [];
+    const val = snap.val();
+    return Object.entries(val).map(([k, v]) => ({ _fbKey: k, ...v }));
+  },
+  onLogs(cb) {
+    if (IS_DEMO) { cb([]); return () => {}; }
+    const r = ref(db, "logs");
+    const unsub = onValue(r, snap => {
+      if (!snap.exists()) { cb([]); return; }
+      const val = snap.val();
+      cb(Object.entries(val).map(([k,v]) => ({ _fbKey:k, ...v })));
+    });
+    return unsub;
+  },
+  async clearLogs() {
+    if (IS_DEMO) { localStorage.removeItem("ai_thinking_logs"); return; }
+    await remove(ref(db, "logs"));
+  },
+  async saveTopics(topics) {
+    if (IS_DEMO) { localStorage.setItem("ai_session_topics", JSON.stringify(topics)); return; }
+    await set(ref(db, "settings/topics"), topics);
+  },
+  async loadTopics() {
+    if (IS_DEMO) {
+      const raw = localStorage.getItem("ai_session_topics");
+      return raw ? JSON.parse(raw) : null;
+    }
+    const snap = await get(ref(db, "settings/topics"));
+    return snap.exists() ? snap.val() : null;
+  },
+  onTopics(cb) {
+    if (IS_DEMO) { return () => {}; }
+    const r = ref(db, "settings/topics");
+    const unsub = onValue(r, snap => snap.exists() && cb(snap.val()));
+    return unsub;
+  },
+  async saveActive(num) {
+    if (IS_DEMO) { localStorage.setItem("ai_active_session", String(num)); return; }
+    await set(ref(db, "settings/activeSession"), num);
+  },
+  async loadActive() {
+    if (IS_DEMO) {
+      const raw = localStorage.getItem("ai_active_session");
+      return raw ? Number(raw) : 1;
+    }
+    const snap = await get(ref(db, "settings/activeSession"));
+    return snap.exists() ? snap.val() : 1;
+  },
+  onActive(cb) {
+    if (IS_DEMO) { return () => {}; }
+    const r = ref(db, "settings/activeSession");
+    const unsub = onValue(r, snap => snap.exists() && cb(snap.val()));
+    return unsub;
+  }
+};
+
+window._DB_READY = true;
+window.dispatchEvent(new Event("db-ready"));
+</script>
+
+<!-- React + Babel CDN -->
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ── 기본 8차시 주제 ───────────────────────────────────────────
+const DEFAULT_TOPICS = [
+  {session:1,topic:"파이썬 기초 — 변수와 자료형 이해하기",enabled:true},
+  {session:2,topic:"파이썬 조건문(if/elif/else) 활용하기",enabled:true},
+  {session:3,topic:"파이썬 반복문(for, while) 활용하기",enabled:true},
+  {session:4,topic:"파이썬 함수 정의와 활용하기",enabled:true},
+  {session:5,topic:"리스트·딕셔너리 자료구조 다루기",enabled:true},
+  {session:6,topic:"파이썬 파일 입출력 다루기",enabled:true},
+  {session:7,topic:"클래스와 객체지향 프로그래밍 기초",enabled:true},
+  {session:8,topic:"미니 프로젝트 — 배운 내용 통합 실습",enabled:true},
+];
+
+const MOCK_DATA = [
+  {id:"m1",date:"2025-05-12",grade:"2",classNum:"3",number:"7",name:"김민준",sessionNum:1,sessionTopic:"파이썬 기초 — 변수와 자료형 이해하기",prompt:"파이썬에서 변수에 숫자랑 문자열 동시에 저장할 수 있어?",aiAnalysis:"✅ 좋은 질문형 프롬프트입니다! 파이썬 변수의 자료형에 대한 궁금증을 명확하게 표현했어요. 다만 '동시에'의 의미가 조금 모호한데 구체화하면 더 정확한 답을 얻을 수 있어요.",aiScore:74,myThought:"AI가 내 질문이 약간 모호하다고 했다. 리스트에 여러 타입을 넣는 것과 변수 하나에 여러 타입을 넣는 건 다르다는 걸 배웠다.",rating:"good"},
+  {id:"m2",date:"2025-05-12",grade:"2",classNum:"3",number:"7",name:"김민준",sessionNum:2,sessionTopic:"파이썬 조건문(if/elif/else) 활용하기",prompt:"파이썬에서 점수가 90이상이면 'A', 80이상이면 'B', 나머지는 'C'를 출력하는 elif 코드 만들어줘",aiAnalysis:"🌟 훌륭한 프롬프트입니다! 조건, 출력값, 사용할 구문을 모두 명시했어요. 학습 주제와 완벽하게 일치합니다.",aiScore:96,myThought:"구체적으로 조건을 다 적어줬더니 원하는 코드가 정확하게 나왔다.",rating:"excellent"},
+  {id:"m3",date:"2025-05-19",grade:"2",classNum:"3",number:"12",name:"이서연",sessionNum:1,sessionTopic:"파이썬 기초 — 변수와 자료형 이해하기",prompt:"파이썬 변수 알려줘",aiAnalysis:"⚠️ 너무 광범위한 요청입니다. '변수의 어떤 부분'이 궁금한지 전혀 명시되지 않았어요. AI는 방대한 내용을 모두 설명하게 되어 학습에 비효율적입니다.",aiScore:22,myThought:"AI가 너무 많은 내용을 설명해줘서 오히려 무엇을 봐야 할지 몰랐다. 다음에는 정확히 적어야겠다.",rating:"poor"},
+  {id:"m4",date:"2025-05-19",grade:"2",classNum:"3",number:"12",name:"이서연",sessionNum:3,sessionTopic:"파이썬 반복문(for, while) 활용하기",prompt:"파이썬에서 while문을 사용해서 사용자가 'quit'를 입력할 때까지 숫자를 계속 입력받는 프로그램 만들어줘",aiAnalysis:"✅ 좋은 프롬프트입니다! 사용 언어, 반복 방법, 종료 조건, 기능이 명확하게 명시되어 있습니다.",aiScore:88,myThought:"조건을 명확히 쓰면 AI가 정확하게 답해준다는 것을 직접 경험했다.",rating:"good"},
+  {id:"m5",date:"2025-05-26",grade:"1",classNum:"5",number:"3",name:"박지호",sessionNum:3,sessionTopic:"파이썬 반복문(for, while) 활용하기",prompt:"리스트에서 최댓값 찾는 파이썬 코드 짜줘, max() 함수 쓰지 말고 for문으로만",aiAnalysis:"🌟 매우 훌륭한 프롬프트입니다! 목적, 제약 조건, 구현 방법이 모두 명시되어 있어요.",aiScore:97,myThought:"AI에게 제약을 주면 내가 배우고 싶은 방식으로 코드를 받을 수 있다는 게 신기했다.",rating:"excellent"}
+];
+
+const ADMIN_PASS = "12345";
+
+// ── CSV 다운로드 ──────────────────────────────────────────────
+function downloadCSV(data, filename) {
+  const headers = ["날짜","학년","반","번호","이름","차시번호","차시주제","명령프롬프트","AI분석","내생각","AI점수"];
+  const rows = data.map(d=>[d.date,d.grade,d.classNum,d.number,d.name,d.sessionNum,
+    `"${(d.sessionTopic||"").replace(/"/g,'""')}"`,
+    `"${(d.prompt||"").replace(/"/g,'""')}"`,
+    `"${(d.aiAnalysis||"").replace(/"/g,'""')}"`,
+    `"${(d.myThought||"").replace(/"/g,'""')}"`,
+    d.aiScore].join(","));
+  const csv = "\uFEFF"+[headers.join(","),...rows].join("\n");
+  const url = URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8;"}));
+  const a = document.createElement("a"); a.href=url; a.download=filename; a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ── AI API 호출 ───────────────────────────────────────────────
+async function analyzePrompt(userPrompt, topic) {
+  const systemMsg = `당신은 중학교 정보 교과 교육 전문가입니다. 학생이 생성형 AI에게 입력한 명령 프롬프트를 분석해주세요.
+학습 주제: ${topic}
+1. 프롬프트 품질 평가 (이모지: 🌟훌륭함/✅좋음/⚠️보완필요/❌부적절)
+2. 학습 주제와의 관련성 (매우높음/높음/보통/낮음)
+3. 구체적인 피드백 (2~3문장, 중학생이 이해하기 쉬운 말로)
+4. 개선 제안 (1~2문장)
+5. AI 점수: 0~100점
+응답은 반드시 JSON만: {"analysis":"전체분석텍스트","score":숫자}`;
+  try {
+    const res = await fetch("https://api.anthropic.com/v1/messages",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:1000,system:systemMsg,
+        messages:[{role:"user",content:`학생 프롬프트: "${userPrompt}"`}]})
+    });
+    const data = await res.json();
+    const text = data.content?.map(c=>c.text||"").join("")||"";
+    const parsed = JSON.parse(text.replace(/```json|```/g,"").trim());
+    return {analysis:parsed.analysis,score:parsed.score};
+  } catch {
+    return {analysis:"⚠️ AI 분석 중 오류가 발생했습니다. 잠시 후 다시 시도해주세요.",score:0};
+  }
+}
+
+async function chatbotReply(messages) {
+  const system = `당신은 'AI 사고기록장' 앱의 도우미 챗봇입니다.
+주요 기능: 학생 모드(로그인→차시선택→프롬프트입력→AI분석→생각기록), 교사 대시보드(주제관리/데이터조회)
+주요 용어: 명령프롬프트(AI 지시문), 사고기록장(학습일지), AI 리터러시, 인지적 마찰, 협업효능감, 짝프로그래밍
+중학생에게는 쉽게, 교사에게는 전문적으로 답하세요. 항상 친절하게.`;
+  try {
+    const res = await fetch("https://api.anthropic.com/v1/messages",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:800,system,messages})
+    });
+    const data = await res.json();
+    return data.content?.map(c=>c.text||"").join("")||"죄송해요, 다시 시도해주세요.";
+  } catch { return "연결에 문제가 있어요. 잠시 후 다시 시도해주세요."; }
+}
+
+// ── 점수 색상 ─────────────────────────────────────────────────
+const scoreColor = s => s>=85?"#16a34a":s>=60?"#d97706":"#dc2626";
+const scoreBg    = s => s>=85?"#dcfce7":s>=60?"#fef3c7":"#fee2e2";
+
+// ── 사운드 ───────────────────────────────────────────────────
+function playSound(type="click") {
+  try {
+    const ctx = new (window.AudioContext||window.webkitAudioContext)();
+    const o=ctx.createOscillator(), g=ctx.createGain();
+    o.connect(g); g.connect(ctx.destination);
+    if(type==="click"){o.type="sine";o.frequency.setValueAtTime(520,ctx.currentTime);o.frequency.exponentialRampToValueAtTime(720,ctx.currentTime+0.08);g.gain.setValueAtTime(0.18,ctx.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.15);o.start();o.stop(ctx.currentTime+0.15);}
+    else if(type==="save"){o.type="sine";o.frequency.setValueAtTime(600,ctx.currentTime);o.frequency.setValueAtTime(900,ctx.currentTime+0.12);g.gain.setValueAtTime(0.15,ctx.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.28);o.start();o.stop(ctx.currentTime+0.28);}
+    else if(type==="analyze"){o.type="triangle";o.frequency.setValueAtTime(400,ctx.currentTime);o.frequency.exponentialRampToValueAtTime(800,ctx.currentTime+0.2);g.gain.setValueAtTime(0.12,ctx.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.25);o.start();o.stop(ctx.currentTime+0.25);}
+    else if(type==="home"){o.type="sine";o.frequency.setValueAtTime(700,ctx.currentTime);o.frequency.exponentialRampToValueAtTime(500,ctx.currentTime+0.12);g.gain.setValueAtTime(0.15,ctx.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.18);o.start();o.stop(ctx.currentTime+0.18);}
+    setTimeout(()=>ctx.close(),500);
+  } catch {}
+}
+
+// ── 스타일 헬퍼 ──────────────────────────────────────────────
+const iS = {padding:"11px 14px",borderRadius:10,border:"1.5px solid #e2e8f0",fontSize:15,outline:"none",width:"100%",boxSizing:"border-box",fontFamily:"inherit"};
+const sS = {padding:"10px 12px",borderRadius:10,border:"1.5px solid #e2e8f0",fontSize:14,outline:"none",background:"white",cursor:"pointer",fontFamily:"inherit"};
+const cS = (bg,bdr) => ({background:bg,borderRadius:16,padding:"1.25rem",marginBottom:"1rem",border:`1.5px solid ${bdr}`});
+const sb = color => ({display:"inline-flex",alignItems:"center",justifyContent:"center",width:24,height:24,background:color,color:"white",borderRadius:"50%",fontSize:13,fontWeight:700,flexShrink:0});
+
+// ── 앱 로고 SVG ──────────────────────────────────────────────
+function AppLogo({size=44}) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 44 44" fill="none">
+      <rect x="4" y="8" width="30" height="28" rx="4" fill="#7c3aed"/>
+      <rect x="4" y="8" width="6" height="28" rx="4" fill="#5b21b6"/>
+      <rect x="14" y="15" width="16" height="2" rx="1" fill="white" opacity="0.9"/>
+      <rect x="14" y="20" width="13" height="2" rx="1" fill="white" opacity="0.7"/>
+      <rect x="14" y="25" width="10" height="2" rx="1" fill="white" opacity="0.5"/>
+      <circle cx="7" cy="16" r="1.5" fill="white" opacity="0.9"/>
+      <circle cx="7" cy="22" r="1.5" fill="white" opacity="0.9"/>
+      <circle cx="7" cy="28" r="1.5" fill="white" opacity="0.9"/>
+      <circle cx="33" cy="12" r="7" fill="#fdf4ff"/>
+      <path d="M33 6.5L34.2 10.8L38.5 12L34.2 13.2L33 17.5L31.8 13.2L27.5 12L31.8 10.8Z" fill="#a855f7"/>
+      <path d="M39 7L39.6 8.9L41.5 9.5L39.6 10.1L39 12L38.4 10.1L36.5 9.5L38.4 8.9Z" fill="#c084fc" opacity="0.8"/>
+    </svg>
+  );
+}
+
+// ════════════════════════════════════════════════════════════
+// 메인 앱
+// ════════════════════════════════════════════════════════════
+function App() {
+  const [mode, setMode] = useState("student");
+  const [dbReady, setDbReady] = useState(!!window._DB_READY);
+  const [showChatbot, setShowChatbot] = useState(false);
+
+  useEffect(() => {
+    if (!dbReady) {
+      window.addEventListener("db-ready", () => setDbReady(true), {once:true});
+    }
+    const handler = () => setMode("teacher");
+    window.addEventListener("goto-teacher", handler);
+    return () => window.removeEventListener("goto-teacher", handler);
+  }, []);
+
+  useEffect(() => {
+    if (dbReady) document.getElementById("loading").style.display="none";
+  }, [dbReady]);
+
+  if (!dbReady) return null;
+
+  return (
+    <div style={{minHeight:"100vh",background:mode==="teacher"?"#f0f4f8":"#fdf6ff",fontFamily:"inherit"}}>
+      {mode==="student" ? <StudentView /> : <TeacherView onExit={()=>setMode("student")} />}
+      <ChatbotWidget show={showChatbot} onToggle={()=>setShowChatbot(v=>!v)} />
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════
+// 학생 화면
+// ════════════════════════════════════════════════════════════
+function StudentView() {
+  const [step, setStep] = useState("login");
+  const [studentInfo, setStudentInfo] = useState({grade:"",classNum:"",number:"",name:""});
+  const [topics, setTopics] = useState(DEFAULT_TOPICS);
+  const [activeSession, setActiveSession] = useState(1);
+  const [selectedSession, setSelectedSession] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [analysis, setAnalysis] = useState(null);
+  const [myThought, setMyThought] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [showLog, setShowLog] = useState(false);
+  const [allLogs, setAllLogs] = useState([]);
+  const [dbLogs, setDbLogs] = useState([]);
+
+  useEffect(() => {
+    // Firebase 실시간 구독
+    const unsub1 = window._DB.onLogs(logs => setDbLogs(logs));
+    const unsub2 = window._DB.onTopics(t => setTopics(t));
+    const unsub3 = window._DB.onActive(a => { setActiveSession(a); setSelectedSession(String(a)); });
+    // 초기 로드
+    window._DB.loadTopics().then(t => { if(t) setTopics(t); });
+    window._DB.loadActive().then(a => { setActiveSession(a); setSelectedSession(String(a)); });
+    return () => { unsub1&&unsub1(); unsub2&&unsub2(); unsub3&&unsub3(); };
+  }, []);
+
+  useEffect(() => {
+    setAllLogs([...MOCK_DATA, ...dbLogs]);
+  }, [dbLogs]);
+
+  const enabledTopics = topics.filter(t=>t.enabled);
+  const currentTopic  = topics.find(t=>t.session===Number(selectedSession));
+  const myLogs = allLogs.filter(l=>l.grade===studentInfo.grade&&l.classNum===studentInfo.classNum&&l.number===studentInfo.number&&l.name===studentInfo.name);
+
+  function handleLogin() {
+    if(!studentInfo.grade||!studentInfo.classNum||!studentInfo.number||!studentInfo.name.trim()){alert("모든 정보를 입력해주세요.");return;}
+    setStep("main");
+  }
+
+  async function handleAnalyze() {
+    if(!selectedSession){alert("차시를 선택해주세요.");return;}
+    if(!prompt.trim()){alert("명령 프롬프트를 입력해주세요.");return;}
+    if(!currentTopic){alert("해당 차시 학습 주제를 찾을 수 없어요.");return;}
+    setLoading(true); setAnalysis(null);
+    const result = await analyzePrompt(prompt, currentTopic.topic);
+    setAnalysis(result); setLoading(false);
+  }
+
+  async function handleSave() {
+    if(!analysis){alert("먼저 AI 분석을 실행해주세요.");return;}
+    if(!myThought.trim()){alert("자신의 생각을 입력해주세요.");return;}
+    const entry = {
+      id:`u${Date.now()}`, date:new Date().toISOString().slice(0,10),
+      ...studentInfo, sessionNum:Number(selectedSession),
+      sessionTopic:currentTopic?.topic||"", prompt,
+      aiAnalysis:analysis.analysis, aiScore:analysis.score, myThought,
+      rating:analysis.score>=85?"excellent":analysis.score>=60?"good":"poor"
+    };
+    await window._DB.saveLogs(entry);
+    setSaved(true); setPrompt(""); setAnalysis(null); setMyThought("");
+    setTimeout(()=>setSaved(false),3000);
+  }
+
+  // ── 로그인 화면 ──────────────────────────────────────────────
+  if (step==="login") return (
+    <div style={{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",padding:"1rem"}}>
+      <div style={{background:"white",borderRadius:24,padding:"2.5rem",width:"100%",maxWidth:460,boxShadow:"0 4px 24px rgba(147,112,219,0.13)",border:"1.5px solid #ede9fe"}}>
+        <div style={{textAlign:"center",marginBottom:"1.75rem"}}>
+          <div style={{display:"flex",justifyContent:"center",marginBottom:10}}><AppLogo size={64}/></div>
+          <h1 style={{fontSize:22,fontWeight:700,color:"#5b21b6",margin:"0 0 5px"}}>AI 사고기록장</h1>
+          <p style={{color:"#7c3aed",fontSize:13,margin:0}}>비판적 사고 중심 정보 교수학습 플랫폼</p>
+        </div>
+        <div style={{background:"#faf5ff",borderRadius:14,padding:"1rem",marginBottom:"1.5rem",border:"1px solid #ddd6fe"}}>
+          <p style={{fontWeight:700,fontSize:13,color:"#5b21b6",margin:"0 0 8px"}}>⚡ AI 사용 주의사항</p>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
+            {[["🔍","AI 답변을 비판적으로 검토하세요"],["✍️","프롬프트를 구체적으로 작성하세요"],["🚫","개인정보를 절대 입력하지 마세요"],["💭","AI 답변을 맹신하지 마세요"]].map(([icon,text])=>(
+              <div key={text} style={{background:"rgba(255,255,255,0.8)",borderRadius:8,padding:"6px 8px",display:"flex",gap:6,alignItems:"flex-start"}}>
+                <span style={{fontSize:13}}>{icon}</span>
+                <span style={{fontSize:11,color:"#6d28d9",lineHeight:1.4}}>{text}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div style={{display:"flex",flexDirection:"column",gap:12}}>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
+            <select value={studentInfo.grade} onChange={e=>setStudentInfo(p=>({...p,grade:e.target.value}))} style={sS}>
+              <option value="">학년</option>
+              {["1","2","3"].map(v=><option key={v} value={v}>{v}학년</option>)}
+            </select>
+            <select value={studentInfo.classNum} onChange={e=>setStudentInfo(p=>({...p,classNum:e.target.value}))} style={sS}>
+              <option value="">반</option>
+              {Array.from({length:16},(_,i)=>i+1).map(v=><option key={v} value={String(v)}>{v}반</option>)}
+            </select>
+            <select value={studentInfo.number} onChange={e=>setStudentInfo(p=>({...p,number:e.target.value}))} style={sS}>
+              <option value="">번호</option>
+              {Array.from({length:30},(_,i)=>i+1).map(v=><option key={v} value={String(v)}>{v}번</option>)}
+            </select>
+          </div>
+          <input type="text" placeholder="이름 입력" value={studentInfo.name}
+            onChange={e=>setStudentInfo(p=>({...p,name:e.target.value}))}
+            onKeyDown={e=>e.key==="Enter"&&handleLogin()} style={{...iS,fontSize:15}}/>
+          <button onClick={()=>{playSound("click");handleLogin();}} style={{padding:"13px",background:"#7c3aed",color:"white",border:"none",borderRadius:12,fontWeight:700,fontSize:16,cursor:"pointer"}}>
+            시작하기 →
+          </button>
+          <div style={{display:"flex",alignItems:"center",gap:10,margin:"2px 0"}}>
+            <div style={{flex:1,height:"1px",background:"#e9d5ff"}}/>
+            <span style={{fontSize:11,color:"#a78bfa",whiteSpace:"nowrap"}}>교사용</span>
+            <div style={{flex:1,height:"1px",background:"#e9d5ff"}}/>
+          </div>
+          <TeacherLoginInline/>
+        </div>
+      </div>
+    </div>
+  );
+
+  // ── 메인 화면 ─────────────────────────────────────────────────
+  const alreadyDone = myLogs.some(l=>l.sessionNum===Number(selectedSession));
+  return (
+    <div style={{maxWidth:780,margin:"0 auto",padding:"1.5rem 1rem"}}>
+      {/* 헤더 */}
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"1.25rem"}}>
+        <button onClick={()=>{playSound("home");setStep("login");setPrompt("");setAnalysis(null);setMyThought("");}}
+          style={{display:"flex",alignItems:"center",gap:10,background:"none",border:"none",cursor:"pointer",padding:"4px 8px 4px 0",borderRadius:10}}>
+          <AppLogo size={40}/>
+          <div style={{textAlign:"left"}}>
+            <h1 style={{fontSize:18,fontWeight:700,color:"#5b21b6",margin:0,lineHeight:1.2}}>AI 사고기록장</h1>
+            <p style={{fontSize:12,color:"#7c3aed",margin:0}}>{studentInfo.grade}학년 {studentInfo.classNum}반 {studentInfo.number}번 {studentInfo.name}</p>
+          </div>
+        </button>
+        <div style={{display:"flex",gap:8}}>
+          <button onClick={()=>{playSound("click");setShowLog(true);}} style={{padding:"8px 16px",background:"#7c3aed",color:"white",border:"none",borderRadius:20,fontWeight:600,fontSize:13,cursor:"pointer"}}>
+            📊 누적 데이터 확인
+          </button>
+          <button onClick={()=>{playSound("home");setStep("login");}} style={{padding:"8px 12px",background:"#f3f0ff",color:"#7c3aed",border:"1px solid #ddd6fe",borderRadius:20,fontSize:13,cursor:"pointer"}}>
+            ← 나가기
+          </button>
+        </div>
+      </div>
+
+      {/* 차시 선택 */}
+      <div style={{background:"white",borderRadius:16,border:"2px solid #ddd6fe",padding:"1.25rem",marginBottom:"1.25rem"}}>
+        <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:12}}>
+          <span style={sb("#7c3aed")}>★</span>
+          <h2 style={{fontSize:16,fontWeight:700,color:"#5b21b6",margin:0}}>오늘의 학습 차시 선택</h2>
+          <span style={{background:"#ede9fe",color:"#5b21b6",fontSize:11,fontWeight:700,borderRadius:20,padding:"2px 10px",marginLeft:"auto"}}>교사 추천: {activeSession}차시</span>
+        </div>
+        <select value={selectedSession} onChange={e=>{setSelectedSession(e.target.value);setAnalysis(null);setPrompt("");setMyThought("");}}
+          style={{...sS,width:"100%",fontSize:14,padding:"12px 14px",border:"1.5px solid #ddd6fe",background:"#faf5ff"}}>
+          <option value="">— 차시를 선택하세요 —</option>
+          {enabledTopics.map(t=>(
+            <option key={t.session} value={String(t.session)}>
+              {t.session}차시 · {t.topic}{t.session===activeSession?" ◀ 오늘 수업":""}
+            </option>
+          ))}
+        </select>
+        {currentTopic&&(
+          <div style={{marginTop:10,background:"#faf5ff",borderRadius:10,padding:"10px 14px",border:"1px solid #ddd6fe",display:"flex",alignItems:"center",gap:8}}>
+            <span style={{fontSize:15}}>📚</span>
+            <div>
+              <span style={{fontSize:11,color:"#7c3aed",fontWeight:700}}>{currentTopic.session}차시 학습 주제</span>
+              <p style={{margin:0,fontSize:14,color:"#3b0764",fontWeight:600}}>{currentTopic.topic}</p>
+            </div>
+            {alreadyDone&&<span style={{marginLeft:"auto",background:"#dcfce7",color:"#16a34a",fontSize:11,fontWeight:700,borderRadius:20,padding:"3px 10px"}}>✓ 기록완료</span>}
+          </div>
+        )}
+      </div>
+
+      {saved&&<div style={{background:"#dcfce7",border:"1px solid #86efac",borderRadius:12,padding:"10px 16px",marginBottom:"1rem",color:"#166534",fontWeight:600,fontSize:14}}>✅ 기록이 Firebase에 저장되었습니다!</div>}
+
+      {/* STEP 1 */}
+      <div style={cS("#faf5ff","#ede9fe")}>
+        <h2 style={{fontSize:16,fontWeight:700,color:"#5b21b6",margin:"0 0 10px",display:"flex",alignItems:"center",gap:6}}>
+          <span style={sb("#7c3aed")}>1</span> 명령 프롬프트 작성
+        </h2>
+        <p style={{fontSize:13,color:"#7c3aed",margin:"0 0 10px"}}>{currentTopic?`"${currentTopic.topic}"과 관련해 생성형 AI에게 내린 명령을 입력하세요.`:"먼저 위에서 차시를 선택해주세요."}</p>
+        <textarea value={prompt} onChange={e=>setPrompt(e.target.value)} disabled={!currentTopic}
+          placeholder={currentTopic?"예) 파이썬으로 1부터 10까지 for문을 이용해서 출력하는 코드를 만들어줘":"차시를 먼저 선택하세요"}
+          rows={4} style={{width:"100%",padding:"12px",borderRadius:10,border:"1.5px solid #ddd6fe",fontSize:14,resize:"vertical",outline:"none",boxSizing:"border-box",fontFamily:"inherit",lineHeight:1.6,background:currentTopic?"white":"#f8f8f8"}}/>
+        <button onClick={()=>{playSound("analyze");handleAnalyze();}} disabled={loading||!currentTopic}
+          style={{marginTop:10,padding:"11px 24px",background:(!currentTopic||loading)?"#c4b5fd":"#7c3aed",color:"white",border:"none",borderRadius:10,fontWeight:700,fontSize:14,cursor:(!currentTopic||loading)?"default":"pointer"}}>
+          {loading?"⏳ AI 분석 중...":"🤖 AI로 분석하기"}
+        </button>
+      </div>
+
+      {/* STEP 2 */}
+      {(loading||analysis)&&(
+        <div style={cS("#f0fdf4","#bbf7d0")}>
+          <h2 style={{fontSize:16,fontWeight:700,color:"#166534",margin:"0 0 12px",display:"flex",alignItems:"center",gap:6}}>
+            <span style={sb("#16a34a")}>2</span> AI 분석 결과
+          </h2>
+          {loading?<p style={{color:"#16a34a",fontSize:14,margin:0}}>⏳ AI가 프롬프트를 분석하고 있어요...</p>:analysis&&(
+            <>
+              <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:12}}>
+                <div style={{background:scoreBg(analysis.score),borderRadius:40,padding:"6px 18px",display:"flex",alignItems:"center",gap:6}}>
+                  <span style={{fontSize:22,fontWeight:800,color:scoreColor(analysis.score)}}>{analysis.score}</span>
+                  <span style={{fontSize:12,color:scoreColor(analysis.score),fontWeight:600}}>/ 100점</span>
+                </div>
+                <span style={{fontSize:13,fontWeight:600,color:scoreColor(analysis.score)}}>
+                  {analysis.score>=85?"🌟 훌륭한 프롬프트예요!":analysis.score>=60?"✅ 좋은 프롬프트예요!":"⚠️ 개선이 필요해요"}
+                </span>
+              </div>
+              <div style={{background:"white",borderRadius:10,padding:"12px",fontSize:14,color:"#1e293b",lineHeight:1.8,whiteSpace:"pre-wrap",border:"1px solid #dcfce7"}}>{analysis.analysis}</div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* STEP 3 */}
+      {analysis&&(
+        <div style={cS("#fff7ed","#fed7aa")}>
+          <h2 style={{fontSize:16,fontWeight:700,color:"#9a3412",margin:"0 0 10px",display:"flex",alignItems:"center",gap:6}}>
+            <span style={sb("#ea580c")}>3</span> 나의 생각 기록
+          </h2>
+          <p style={{fontSize:13,color:"#c2410c",margin:"0 0 8px"}}>AI의 분석을 읽고, 나만의 비판적 시각으로 생각을 써보세요.</p>
+          <div style={{background:"#fff7ed",borderRadius:8,padding:"8px 12px",marginBottom:10,border:"1px solid #fed7aa",fontSize:12,color:"#9a3412"}}>
+            💡 <strong>생각 가이드:</strong> AI 분석에 동의하나요? 내 프롬프트를 어떻게 개선할 수 있을까요?
+          </div>
+          <textarea value={myThought} onChange={e=>setMyThought(e.target.value)} rows={4}
+            placeholder="예) AI 분석을 읽어보니 내 프롬프트가 너무 짧았다는 걸 알았다..."
+            style={{width:"100%",padding:"12px",borderRadius:10,border:"1.5px solid #fed7aa",fontSize:14,resize:"vertical",outline:"none",boxSizing:"border-box",fontFamily:"inherit",lineHeight:1.6}}/>
+          <button onClick={()=>{playSound("save");handleSave();}} style={{marginTop:10,padding:"11px 24px",background:"#ea580c",color:"white",border:"none",borderRadius:10,fontWeight:700,fontSize:14,cursor:"pointer"}}>
+            💾 기록 저장하기
+          </button>
+        </div>
+      )}
+
+      {showLog&&<LogModal logs={myLogs} studentInfo={studentInfo} onClose={()=>setShowLog(false)}/>}
+    </div>
+  );
+}
+
+// ── 누적 데이터 모달 ──────────────────────────────────────────
+function LogModal({logs,studentInfo,onClose}) {
+  const sorted = logs.slice().sort((a,b)=>a.sessionNum-b.sessionNum);
+  return (
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999,padding:"1rem"}}>
+      <div style={{background:"white",borderRadius:20,width:"100%",maxWidth:720,maxHeight:"88vh",display:"flex",flexDirection:"column",overflow:"hidden"}}>
+        <div style={{padding:"1.25rem 1.5rem",borderBottom:"1px solid #f0e7ff",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+          <div>
+            <h2 style={{margin:0,fontSize:18,fontWeight:700,color:"#5b21b6"}}>📊 나의 누적 기록</h2>
+            <p style={{margin:"2px 0 0",fontSize:13,color:"#7c3aed"}}>{studentInfo.grade}학년 {studentInfo.classNum}반 {studentInfo.number}번 {studentInfo.name} · 총 {logs.length}건</p>
+          </div>
+          <div style={{display:"flex",gap:8}}>
+            <button onClick={()=>{playSound("save");downloadCSV(logs,`사고기록장_${studentInfo.name}_${new Date().toISOString().slice(0,10)}.csv`);}}
+              style={{padding:"8px 14px",background:"#7c3aed",color:"white",border:"none",borderRadius:10,fontSize:13,fontWeight:600,cursor:"pointer"}}>📥 CSV 다운로드</button>
+            <button onClick={()=>{playSound("click");onClose();}} style={{padding:"8px 12px",background:"#f3f0ff",border:"1px solid #ddd6fe",borderRadius:10,fontSize:13,cursor:"pointer",color:"#7c3aed"}}>✕ 닫기</button>
+          </div>
+        </div>
+        <div style={{overflowY:"auto",padding:"1rem 1.5rem",display:"flex",flexDirection:"column",gap:14}}>
+          {sorted.length===0?(
+            <div style={{textAlign:"center",padding:"3rem",color:"#a78bfa"}}>
+              <div style={{fontSize:40,marginBottom:8}}>📝</div>
+              <p>아직 기록이 없어요. 첫 번째 프롬프트를 작성해보세요!</p>
+            </div>
+          ):sorted.map(log=>(
+            <div key={log.id} style={{border:"1.5px solid #ede9fe",borderRadius:14,padding:"14px",background:"#faf5ff"}}>
+              <div style={{display:"flex",justifyContent:"space-between",marginBottom:6}}>
+                <div>
+                  <span style={{fontWeight:700,color:"#5b21b6",fontSize:14}}>{log.sessionNum}차시</span>
+                  {log.sessionTopic&&<span style={{fontSize:12,color:"#7c3aed",marginLeft:8}}>· {log.sessionTopic}</span>}
+                </div>
+                <div style={{display:"flex",gap:8,alignItems:"center"}}>
+                  <span style={{background:scoreBg(log.aiScore),color:scoreColor(log.aiScore),fontWeight:700,fontSize:12,borderRadius:20,padding:"2px 10px"}}>{log.aiScore}점</span>
+                  <span style={{fontSize:12,color:"#94a3b8"}}>{log.date}</span>
+                </div>
+              </div>
+              <div style={{marginBottom:8}}><span style={{fontSize:12,color:"#7c3aed",fontWeight:600}}>📌 내 프롬프트:</span><p style={{fontSize:13,color:"#1e293b",margin:"3px 0 0",background:"white",borderRadius:8,padding:"8px",border:"1px solid #ede9fe"}}>{log.prompt}</p></div>
+              <div style={{marginBottom:8}}><span style={{fontSize:12,color:"#16a34a",fontWeight:600}}>🤖 AI 분석:</span><p style={{fontSize:12,color:"#374151",margin:"3px 0 0",lineHeight:1.7}}>{log.aiAnalysis}</p></div>
+              <div><span style={{fontSize:12,color:"#ea580c",fontWeight:600}}>💭 나의 생각:</span><p style={{fontSize:13,color:"#1e293b",margin:"3px 0 0",background:"#fff7ed",borderRadius:8,padding:"8px",border:"1px solid #fed7aa"}}>{log.myThought}</p></div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════
+// 교사 대시보드
+// ════════════════════════════════════════════════════════════
+function TeacherView({onExit}) {
+  const [tab, setTab] = useState("topics");
+  const [allLogs, setAllLogs] = useState([...MOCK_DATA]);
+  const [topics, setTopics] = useState(DEFAULT_TOPICS);
+  const [activeSession, setActiveSession] = useState(1);
+  const [filterClass, setFilterClass] = useState("");
+  const [selectedStudent, setSelectedStudent] = useState(null);
+  const [feedbacks, setFeedbacks] = useState({});
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [topicSaved, setTopicSaved] = useState(false);
+
+  useEffect(() => {
+    const unsub1 = window._DB.onLogs(logs => setAllLogs([...MOCK_DATA,...logs]));
+    const unsub2 = window._DB.onTopics(t => setTopics(t));
+    const unsub3 = window._DB.onActive(a => setActiveSession(a));
+    window._DB.loadTopics().then(t=>{if(t)setTopics(t);});
+    window._DB.loadActive().then(a=>setActiveSession(a));
+    return ()=>{unsub1&&unsub1();unsub2&&unsub2();unsub3&&unsub3();};
+  },[]);
+
+  async function handleSaveTopics() {
+    await window._DB.saveTopics(topics);
+    await window._DB.saveActive(activeSession);
+    setTopicSaved(true); setTimeout(()=>setTopicSaved(false),2500);
+  }
+  function handleTopicChange(session,field,value){setTopics(prev=>prev.map(t=>t.session===session?{...t,[field]:value}:t));}
+
+  function getStudents() {
+    const map={};
+    allLogs.forEach(log=>{
+      const key=`${log.grade}-${log.classNum}-${log.number}-${log.name}`;
+      if(!map[key])map[key]={grade:log.grade,classNum:log.classNum,number:log.number,name:log.name,logs:[]};
+      map[key].logs.push(log);
+    });
+    return Object.values(map).sort((a,b)=>a.classNum!==b.classNum?Number(a.classNum)-Number(b.classNum):Number(a.number)-Number(b.number));
+  }
+
+  const allStudents=getStudents();
+  const students=allStudents.filter(s=>!filterClass||s.classNum===filterClass);
+  const classes=[...new Set(allLogs.map(l=>l.classNum))].sort((a,b)=>Number(a)-Number(b));
+  const avgScore=allLogs.length?Math.round(allLogs.reduce((s,l)=>s+(l.aiScore||0),0)/allLogs.length):0;
+  const excellentCount=allLogs.filter(l=>l.aiScore>=85).length;
+
+  async function handleReset(){await window._DB.clearLogs();setAllLogs([...MOCK_DATA]);setSelectedStudent(null);setShowResetConfirm(false);}
+  function exportClassData(){const data=filterClass?allLogs.filter(l=>l.classNum===filterClass):allLogs;downloadCSV(data,`전체학생_사고기록장_${new Date().toISOString().slice(0,10)}.csv`);}
+
+  return (
+    <div style={{minHeight:"100vh"}}>
+      <div style={{background:"#1e3a5f",color:"white",padding:"0.85rem 1.75rem",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+        <div style={{display:"flex",alignItems:"center",gap:12}}>
+          <AppLogo size={38}/>
+          <div>
+            <h1 style={{margin:0,fontSize:16,fontWeight:700}}>AI 사고기록장 · 교사 대시보드</h1>
+            <p style={{margin:0,fontSize:11,opacity:0.65}}>AI 비판적 사고 중심 정보 교수학습 모델 — 실시간 Firebase 연동</p>
+          </div>
+        </div>
+        <div style={{display:"flex",gap:8}}>
+          <button onClick={()=>{playSound("click");exportClassData();}} style={{padding:"7px 13px",background:"#2563eb",color:"white",border:"none",borderRadius:8,fontSize:13,fontWeight:600,cursor:"pointer"}}>📥 CSV</button>
+          <button onClick={()=>{playSound("click");setShowResetConfirm(true);}} style={{padding:"7px 13px",background:"#dc2626",color:"white",border:"none",borderRadius:8,fontSize:13,fontWeight:600,cursor:"pointer"}}>🗑️ 초기화</button>
+          <button onClick={()=>{playSound("home");onExit();}} style={{padding:"7px 13px",background:"rgba(255,255,255,0.15)",color:"white",border:"1px solid rgba(255,255,255,0.3)",borderRadius:8,fontSize:13,cursor:"pointer"}}>← 나가기</button>
+        </div>
+      </div>
+
+      <div style={{background:"white",borderBottom:"1px solid #e2e8f0",display:"flex",padding:"0 1.75rem"}}>
+        {[["topics","📋 차시 학습 주제 관리"],["students","👥 학생 데이터 조회"]].map(([key,label])=>(
+          <button key={key} onClick={()=>setTab(key)} style={{padding:"13px 20px",background:"none",border:"none",cursor:"pointer",fontSize:14,fontWeight:tab===key?700:400,color:tab===key?"#1e3a5f":"#64748b",borderBottom:tab===key?"2.5px solid #1e3a5f":"2.5px solid transparent",marginBottom:-1}}>{label}</button>
+        ))}
+      </div>
+
+      <div style={{maxWidth:1200,margin:"0 auto",padding:"1.5rem 1rem"}}>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:12,marginBottom:"1.5rem"}}>
+          {[{label:"총 학생 수",value:allStudents.length+"명",bg:"#eff6ff",color:"#1d4ed8"},{label:"총 기록 수",value:allLogs.length+"건",bg:"#f0fdf4",color:"#16a34a"},{label:"평균 AI 점수",value:avgScore+"점",bg:"#fff7ed",color:"#c2410c"},{label:"우수 프롬프트",value:excellentCount+"건",bg:"#fdf4ff",color:"#7e22ce"}].map(({label,value,bg,color})=>(
+            <div key={label} style={{background:bg,borderRadius:12,padding:"0.9rem",textAlign:"center"}}>
+              <p style={{margin:0,fontSize:12,color:"#64748b",fontWeight:500}}>{label}</p>
+              <p style={{margin:"4px 0 0",fontSize:24,fontWeight:700,color}}>{value}</p>
+            </div>
+          ))}
+        </div>
+
+        {tab==="topics"&&<TopicsManager topics={topics} activeSession={activeSession} topicSaved={topicSaved} onTopicChange={handleTopicChange} onActiveChange={setActiveSession} onSave={handleSaveTopics}/>}
+        {tab==="students"&&(
+          <div style={{display:"grid",gridTemplateColumns:"300px 1fr",gap:"1.25rem"}}>
+            <div style={{background:"white",borderRadius:14,border:"1px solid #e2e8f0",overflow:"hidden"}}>
+              <div style={{padding:"14px 16px",borderBottom:"1px solid #f1f5f9"}}>
+                <h3 style={{margin:"0 0 10px",fontSize:14,fontWeight:700,color:"#1e293b"}}>학생 목록</h3>
+                <select value={filterClass} onChange={e=>{setFilterClass(e.target.value);setSelectedStudent(null);}} style={{...sS,width:"100%",fontSize:13}}>
+                  <option value="">전체 반</option>
+                  {classes.map(c=><option key={c} value={c}>{c}반</option>)}
+                </select>
+              </div>
+              <div style={{overflowY:"auto",maxHeight:520}}>
+                {students.length===0?<p style={{textAlign:"center",padding:"2rem",color:"#94a3b8",fontSize:13}}>학생 데이터가 없습니다.</p>:
+                  students.map(s=>{
+                    const avg=s.logs.length?Math.round(s.logs.reduce((sum,l)=>sum+(l.aiScore||0),0)/s.logs.length):0;
+                    const isSel=selectedStudent?.name===s.name&&selectedStudent?.classNum===s.classNum&&selectedStudent?.number===s.number;
+                    return(
+                      <div key={`${s.grade}-${s.classNum}-${s.number}`} onClick={()=>setSelectedStudent(s)}
+                        style={{padding:"12px 16px",cursor:"pointer",borderBottom:"1px solid #f8fafc",background:isSel?"#eff6ff":"white",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                        <div>
+                          <p style={{margin:0,fontWeight:600,fontSize:14,color:isSel?"#1d4ed8":"#1e293b"}}>{s.name}</p>
+                          <p style={{margin:0,fontSize:11,color:"#64748b"}}>{s.grade}학년 {s.classNum}반 {s.number}번 · {s.logs.length}건</p>
+                        </div>
+                        <div style={{background:scoreBg(avg),borderRadius:20,padding:"3px 10px",fontSize:12,fontWeight:700,color:scoreColor(avg)}}>{avg}점</div>
+                      </div>
+                    );
+                  })
+                }
+              </div>
+            </div>
+            <div>
+              {!selectedStudent?
+                <div style={{background:"white",borderRadius:14,border:"1px solid #e2e8f0",padding:"4rem",textAlign:"center",color:"#94a3b8"}}>
+                  <div style={{fontSize:48,marginBottom:8}}>👆</div>
+                  <p style={{fontSize:15}}>왼쪽에서 학생을 선택하면<br/>상세 기록을 확인할 수 있어요.</p>
+                </div>:
+                <StudentDetail student={selectedStudent} topics={topics} feedbacks={feedbacks} setFeedbacks={setFeedbacks}/>
+              }
+            </div>
+          </div>
+        )}
+      </div>
+
+      {showResetConfirm&&(
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000}}>
+          <div style={{background:"white",borderRadius:16,padding:"2rem",width:340,textAlign:"center"}}>
+            <div style={{fontSize:48,marginBottom:12}}>⚠️</div>
+            <h3 style={{margin:"0 0 8px",color:"#dc2626"}}>Firebase 데이터를 초기화할까요?</h3>
+            <p style={{fontSize:13,color:"#64748b",margin:"0 0 1.5rem"}}>모든 학생의 기록이 영구 삭제됩니다.<br/>Mock 데이터는 유지됩니다. 되돌릴 수 없습니다.</p>
+            <div style={{display:"flex",gap:8}}>
+              <button onClick={()=>{playSound("click");handleReset();}} style={{flex:1,padding:"10px",background:"#dc2626",color:"white",border:"none",borderRadius:10,fontWeight:600,cursor:"pointer"}}>초기화</button>
+              <button onClick={()=>{playSound("click");setShowResetConfirm(false);}} style={{flex:1,padding:"10px",background:"#f1f5f9",color:"#475569",border:"none",borderRadius:10,fontWeight:600,cursor:"pointer"}}>취소</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── 차시 주제 관리 ────────────────────────────────────────────
+function TopicsManager({topics,activeSession,topicSaved,onTopicChange,onActiveChange,onSave}) {
+  return (
+    <div>
+      {topicSaved&&<div style={{background:"#dcfce7",border:"1px solid #86efac",borderRadius:12,padding:"10px 18px",marginBottom:"1rem",color:"#166534",fontWeight:600,fontSize:14}}>✅ Firebase에 저장되었습니다. 모든 학생 화면에 즉시 반영됩니다.</div>}
+      <div style={{display:"grid",gridTemplateColumns:"1fr 340px",gap:"1.25rem"}}>
+        <div style={{background:"white",borderRadius:14,border:"1px solid #e2e8f0",overflow:"hidden"}}>
+          <div style={{padding:"16px 20px",borderBottom:"1px solid #f1f5f9",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+            <div>
+              <h3 style={{margin:0,fontSize:15,fontWeight:700,color:"#1e293b"}}>📋 8차시 학습 주제 입력</h3>
+              <p style={{margin:"3px 0 0",fontSize:12,color:"#64748b"}}>저장하면 Firebase를 통해 모든 학생 화면에 즉시 반영됩니다.</p>
+            </div>
+            <button onClick={()=>{playSound("save");onSave();}} style={{padding:"9px 20px",background:"#1e3a5f",color:"white",border:"none",borderRadius:10,fontWeight:700,fontSize:14,cursor:"pointer"}}>💾 저장 및 배포</button>
+          </div>
+          <div style={{padding:"12px 20px"}}>
+            {topics.map(t=>(
+              <div key={t.session} style={{display:"grid",gridTemplateColumns:"44px 1fr 100px",gap:10,alignItems:"center",padding:"10px 0",borderBottom:"1px solid #f8fafc"}}>
+                <div style={{width:38,height:38,borderRadius:10,background:t.session===activeSession?"#1e3a5f":"#f1f5f9",color:t.session===activeSession?"white":"#475569",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:700,fontSize:14}}>{t.session}</div>
+                <input type="text" value={t.topic} onChange={e=>onTopicChange(t.session,"topic",e.target.value)} placeholder={`${t.session}차시 학습 주제를 입력하세요`} disabled={!t.enabled}
+                  style={{padding:"9px 12px",borderRadius:9,border:t.session===activeSession?"2px solid #1e3a5f":"1.5px solid #e2e8f0",fontSize:13,outline:"none",fontFamily:"inherit",background:t.enabled?"white":"#f8fafc",color:t.enabled?"#1e293b":"#94a3b8"}}/>
+                <div style={{display:"flex",gap:6,alignItems:"center",justifyContent:"flex-end"}}>
+                  <label style={{display:"flex",alignItems:"center",gap:4,cursor:"pointer",fontSize:12,color:"#64748b"}}>
+                    <input type="checkbox" checked={t.enabled} onChange={e=>onTopicChange(t.session,"enabled",e.target.checked)} style={{cursor:"pointer"}}/>활성
+                  </label>
+                  <button onClick={()=>onActiveChange(t.session)} style={{padding:"5px 8px",borderRadius:7,border:"none",cursor:"pointer",fontSize:11,fontWeight:600,background:t.session===activeSession?"#1e3a5f":"#f1f5f9",color:t.session===activeSession?"white":"#475569"}}>
+                    {t.session===activeSession?"▶ 오늘":"설정"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div style={{background:"white",borderRadius:14,border:"1px solid #e2e8f0",padding:"16px"}}>
+          <h4 style={{margin:"0 0 12px",fontSize:14,fontWeight:700,color:"#1e293b"}}>👁️ 학생 드롭다운 미리보기</h4>
+          <div style={{border:"1.5px solid #ddd6fe",borderRadius:10,overflow:"hidden",background:"#faf5ff",marginBottom:14}}>
+            <div style={{padding:"8px 12px",background:"#ede9fe",fontSize:12,color:"#5b21b6",fontWeight:600}}>— 차시를 선택하세요 —</div>
+            {topics.filter(t=>t.enabled).map(t=>(
+              <div key={t.session} style={{padding:"9px 12px",fontSize:12,background:t.session===activeSession?"#e0e7ff":"white",color:t.session===activeSession?"#3730a3":"#374151",fontWeight:t.session===activeSession?600:400,borderTop:"1px solid #f3f4f6",display:"flex",justifyContent:"space-between"}}>
+                <span>{t.session}차시 · {t.topic||"(주제 미입력)"}</span>
+                {t.session===activeSession&&<span style={{fontSize:11,color:"#7c3aed"}}>◀ 오늘</span>}
+              </div>
+            ))}
+          </div>
+          <div style={{background:"#fefce8",borderRadius:10,padding:"10px 12px",border:"1px solid #fde68a"}}>
+            <p style={{margin:0,fontSize:11,color:"#92400e",lineHeight:1.6}}>💡 <strong>Firebase 연동 시</strong> 저장 즉시 전국 어디서든 모든 학생 화면에 실시간 반영됩니다.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── 학생 상세 (교사용) ────────────────────────────────────────
+function StudentDetail({student,topics,feedbacks,setFeedbacks}) {
+  const [fbText,setFbText] = useState(feedbacks[student.name+student.classNum]||"");
+  const logs = student.logs.slice().sort((a,b)=>a.sessionNum-b.sessionNum);
+  const avg = logs.length?Math.round(logs.reduce((s,l)=>s+(l.aiScore||0),0)/logs.length):0;
+  const bySession={};
+  logs.forEach(l=>{if(!bySession[l.sessionNum])bySession[l.sessionNum]=[];bySession[l.sessionNum].push(l);});
+  function saveFeedback(){setFeedbacks(prev=>({...prev,[student.name+student.classNum]:fbText}));alert("피드백이 저장되었습니다.");}
+  return (
+    <div style={{background:"white",borderRadius:14,border:"1px solid #e2e8f0",overflow:"hidden"}}>
+      <div style={{background:"#1e3a5f",padding:"1.1rem 1.5rem",color:"white"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+          <div>
+            <h2 style={{margin:0,fontSize:17,fontWeight:700}}>{student.name}</h2>
+            <p style={{margin:"3px 0 0",fontSize:12,opacity:0.7}}>{student.grade}학년 {student.classNum}반 {student.number}번 · 총 {logs.length}건</p>
+          </div>
+          <div style={{textAlign:"right"}}>
+            <p style={{margin:0,fontSize:26,fontWeight:800}}>{avg}점</p>
+            <p style={{margin:0,fontSize:11,opacity:0.7}}>평균 AI 점수</p>
+          </div>
+        </div>
+      </div>
+      <div style={{padding:"1.1rem 1.25rem",overflowY:"auto",maxHeight:560}}>
+        {logs.length>0&&(
+          <div style={{marginBottom:"1rem"}}>
+            <h4 style={{margin:"0 0 8px",fontSize:13,color:"#475569",fontWeight:600}}>📈 차시별 AI 점수</h4>
+            <div style={{display:"flex",alignItems:"flex-end",gap:6,height:70}}>
+              {logs.map(log=>(
+                <div key={log.id} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:3}}>
+                  <span style={{fontSize:10,color:scoreColor(log.aiScore),fontWeight:700}}>{log.aiScore}</span>
+                  <div style={{width:"100%",height:Math.max(6,(log.aiScore/100)*52)+"px",background:scoreColor(log.aiScore),borderRadius:"3px 3px 0 0",opacity:0.85}}/>
+                  <span style={{fontSize:10,color:"#94a3b8"}}>{log.sessionNum}차</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        <div style={{background:"#f8fafc",borderRadius:10,padding:"12px",marginBottom:"1rem",border:"1px solid #e2e8f0"}}>
+          <h4 style={{margin:"0 0 8px",fontSize:13,color:"#1e3a5f",fontWeight:600}}>✍️ 교사 피드백</h4>
+          <textarea value={fbText} onChange={e=>setFbText(e.target.value)} placeholder="학생에게 피드백을 남겨주세요..." rows={3}
+            style={{width:"100%",padding:"8px 10px",borderRadius:8,border:"1px solid #e2e8f0",fontSize:13,resize:"vertical",outline:"none",boxSizing:"border-box",fontFamily:"inherit"}}/>
+          <button onClick={()=>{playSound("save");saveFeedback();}} style={{marginTop:6,padding:"7px 16px",background:"#1e3a5f",color:"white",border:"none",borderRadius:8,fontSize:13,fontWeight:600,cursor:"pointer"}}>저장</button>
+        </div>
+        {Object.entries(bySession).map(([sNum,entries])=>{
+          const topicLabel=entries[0]?.sessionTopic||topics.find(t=>t.session===Number(sNum))?.topic||"";
+          return(
+            <div key={sNum} style={{marginBottom:12}}>
+              <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6,padding:"6px 10px",background:"#f8fafc",borderRadius:8,border:"1px solid #e2e8f0"}}>
+                <span style={{background:"#1e3a5f",color:"white",borderRadius:6,padding:"2px 9px",fontSize:12,fontWeight:700}}>{sNum}차시</span>
+                <span style={{fontSize:12,color:"#475569",fontWeight:500}}>{topicLabel}</span>
+              </div>
+              {entries.map(log=>(
+                <div key={log.id} style={{border:"1px solid #e2e8f0",borderRadius:10,padding:"12px",marginBottom:8,marginLeft:10}}>
+                  <div style={{display:"flex",justifyContent:"space-between",marginBottom:6}}>
+                    <span style={{fontSize:12,color:"#94a3b8"}}>{log.date}</span>
+                    <span style={{background:scoreBg(log.aiScore),color:scoreColor(log.aiScore),fontWeight:700,fontSize:12,borderRadius:20,padding:"2px 10px"}}>{log.aiScore}점</span>
+                  </div>
+                  <div style={{marginBottom:7}}><span style={{fontSize:12,color:"#475569",fontWeight:600}}>📌 명령프롬프트:</span><p style={{margin:"3px 0 0",fontSize:13,background:"#f8fafc",borderRadius:6,padding:"7px 10px",border:"1px solid #e2e8f0"}}>{log.prompt}</p></div>
+                  <div style={{marginBottom:7}}><span style={{fontSize:12,color:"#16a34a",fontWeight:600}}>🤖 AI 분석:</span><p style={{margin:"3px 0 0",fontSize:12,color:"#374151",lineHeight:1.7}}>{log.aiAnalysis}</p></div>
+                  <div><span style={{fontSize:12,color:"#ea580c",fontWeight:600}}>💭 학생 생각:</span><p style={{margin:"3px 0 0",fontSize:13,background:"#fff7ed",borderRadius:6,padding:"7px 10px",border:"1px solid #fed7aa"}}>{log.myThought}</p></div>
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ── 교사 로그인 인라인 ────────────────────────────────────────
+function TeacherLoginInline() {
+  const [open,setOpen]=useState(false);
+  const [pass,setPass]=useState("");
+  const [error,setError]=useState("");
+  const inputRef=useRef(null);
+  useEffect(()=>{if(open)setTimeout(()=>inputRef.current?.focus(),80);},[open]);
+  function handleTeacherLogin(){
+    if(pass===ADMIN_PASS){playSound("save");window.dispatchEvent(new CustomEvent("goto-teacher"));}
+    else{playSound("click");setError("비밀번호가 올바르지 않습니다.");setPass("");inputRef.current?.focus();}
+  }
+  return(
+    <div style={{borderRadius:14,overflow:"hidden",border:"1.5px solid #e0e7ff"}}>
+      <button onClick={()=>{playSound("click");setOpen(v=>!v);setError("");setPass("");}}
+        style={{width:"100%",padding:"11px 16px",background:open?"#1e3a5f":"#f8fafc",color:open?"white":"#1e3a5f",border:"none",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"space-between",fontSize:14,fontWeight:700,fontFamily:"inherit"}}>
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <svg width="22" height="22" viewBox="0 0 22 22" fill="none">
+            <rect x="1" y="1" width="20" height="20" rx="5" fill={open?"rgba(255,255,255,0.15)":"#e0e7ff"}/>
+            <rect x="3" y="4" width="16" height="10" rx="2" fill={open?"white":"#3730a3"} opacity="0.9"/>
+            <rect x="5" y="7" width="8" height="1.5" rx="0.75" fill={open?"#1e3a5f":"white"} opacity="0.8"/>
+            <rect x="5" y="10" width="5" height="1.5" rx="0.75" fill={open?"#1e3a5f":"white"} opacity="0.6"/>
+            <rect x="9.25" y="14" width="1.5" height="3" rx="0.75" fill={open?"white":"#3730a3"} opacity="0.7"/>
+            <rect x="7" y="17" width="8" height="1.5" rx="0.75" fill={open?"white":"#3730a3"} opacity="0.7"/>
+            <circle cx="17" cy="16" r="3.5" fill={open?"#60a5fa":"#1e3a5f"}/>
+            <rect x="15.7" y="16" width="2.6" height="2" rx="0.5" fill="white"/>
+            <path d="M15.8 16v-0.8a1.2 1.2 0 0 1 2.4 0V16" stroke="white" strokeWidth="0.9" fill="none"/>
+          </svg>
+          교사 대시보드
+        </div>
+        <span style={{fontSize:12,opacity:0.7,fontWeight:400}}>{open?"▲ 닫기":"▼ 열기"}</span>
+      </button>
+      {open&&(
+        <div style={{background:"#f0f4f8",padding:"14px 16px",borderTop:"1px solid #e0e7ff"}}>
+          <p style={{fontSize:12,color:"#475569",margin:"0 0 10px",display:"flex",alignItems:"center",gap:5}}><span>🔒</span>교사 비밀번호를 입력하세요</p>
+          <div style={{display:"flex",gap:8}}>
+            <input ref={inputRef} type="password" value={pass} onChange={e=>{setPass(e.target.value);setError("");}} onKeyDown={e=>e.key==="Enter"&&handleTeacherLogin()} placeholder="비밀번호"
+              style={{flex:1,padding:"10px 12px",borderRadius:9,border:error?"1.5px solid #f87171":"1.5px solid #cbd5e1",fontSize:14,outline:"none",fontFamily:"inherit",background:"white"}}/>
+            <button onClick={handleTeacherLogin} style={{padding:"10px 18px",background:"#1e3a5f",color:"white",border:"none",borderRadius:9,fontWeight:700,fontSize:14,cursor:"pointer",fontFamily:"inherit",whiteSpace:"nowrap"}}>입장 →</button>
+          </div>
+          {error&&<p style={{color:"#ef4444",fontSize:12,margin:"7px 0 0"}}>⚠️ {error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── 챗봇 ─────────────────────────────────────────────────────
+function ChatbotWidget({show,onToggle}) {
+  const [messages,setMessages]=useState([{role:"assistant",content:"안녕하세요! AI 사고기록장 도우미예요 🤖\n앱 사용법이나 궁금한 용어를 물어보세요!"}]);
+  const [input,setInput]=useState("");
+  const [loading,setLoading]=useState(false);
+  const bottomRef=useRef(null);
+  useEffect(()=>{if(show)bottomRef.current?.scrollIntoView({behavior:"smooth"});},[messages,show]);
+  async function handleSend(){
+    if(!input.trim()||loading)return;
+    const userMsg={role:"user",content:input};
+    const newMsgs=[...messages,userMsg];
+    setMessages(newMsgs);setInput("");setLoading(true);
+    const reply=await chatbotReply(newMsgs.map(m=>({role:m.role,content:m.content})));
+    setMessages([...newMsgs,{role:"assistant",content:reply}]);setLoading(false);
+  }
+  return(
+    <>
+      <button onClick={()=>{playSound("click");onToggle();}} title="도우미 챗봇"
+        style={{position:"fixed",bottom:18,right:18,width:52,height:52,background:"#7c3aed",color:"white",border:"none",borderRadius:"50%",fontSize:22,cursor:"pointer",zIndex:1001,boxShadow:"0 4px 16px rgba(124,58,237,0.4)",display:"flex",alignItems:"center",justifyContent:"center"}}>
+        {show?"✕":"💬"}
+      </button>
+      {show&&(
+        <div style={{position:"fixed",bottom:82,right:18,width:340,height:480,background:"white",borderRadius:20,boxShadow:"0 8px 40px rgba(0,0,0,0.18)",border:"1.5px solid #ede9fe",display:"flex",flexDirection:"column",zIndex:1000,overflow:"hidden"}}>
+          <div style={{background:"#5b21b6",padding:"12px 16px",color:"white"}}>
+            <h3 style={{margin:0,fontSize:15,fontWeight:700}}>💬 AI 사고기록장 도우미</h3>
+            <p style={{margin:0,fontSize:11,opacity:0.8}}>앱 사용법 · 용어 설명 · 질문 답변</p>
+          </div>
+          <div style={{flex:1,overflowY:"auto",padding:"12px",display:"flex",flexDirection:"column",gap:10}}>
+            {messages.map((m,i)=>(
+              <div key={i} style={{display:"flex",justifyContent:m.role==="user"?"flex-end":"flex-start"}}>
+                <div style={{maxWidth:"85%",padding:"9px 13px",borderRadius:m.role==="user"?"14px 14px 4px 14px":"14px 14px 14px 4px",background:m.role==="user"?"#7c3aed":"#f3f0ff",color:m.role==="user"?"white":"#1e293b",fontSize:13,lineHeight:1.6,whiteSpace:"pre-wrap"}}>{m.content}</div>
+              </div>
+            ))}
+            {loading&&<div style={{display:"flex",justifyContent:"flex-start"}}><div style={{background:"#f3f0ff",borderRadius:"14px 14px 14px 4px",padding:"10px 14px",fontSize:13,color:"#7c3aed"}}>⏳ 생각 중...</div></div>}
+            <div ref={bottomRef}/>
+          </div>
+          <div style={{padding:"10px 12px",borderTop:"1px solid #f0e7ff",display:"flex",gap:8}}>
+            <input value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&!e.shiftKey&&handleSend()} placeholder="질문을 입력하세요..."
+              style={{flex:1,padding:"8px 12px",borderRadius:20,border:"1.5px solid #ddd6fe",fontSize:13,outline:"none"}}/>
+            <button onClick={()=>{playSound("click");handleSend();}} disabled={loading} style={{padding:"8px 14px",background:"#7c3aed",color:"white",border:"none",borderRadius:20,fontSize:13,fontWeight:600,cursor:"pointer"}}>전송</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// ── 렌더 ──────────────────────────────────────────────────────
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
